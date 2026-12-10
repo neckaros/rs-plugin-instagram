@@ -13,9 +13,9 @@ Each post's link is the media's origin, so adding the same file twice is caught 
 
 ## Credential (optional)
 
-Without a credential the plugin reads the profile logged out: the latest 12 posts.
+The plugin reads profiles and posts logged out: the latest 12 posts, and each post when it is added. Private accounts can't be read.
 
-For more, set an Instagram session cookie as the plugin's token credential: the `sessionid` cookie of a logged-in instagram.com browser session (or the whole cookie string). Looking then pages back past the latest 12 posts, through the feed Instagram's website uses. Instagram may flag an account used this way, so a secondary account is safer.
+To page back past the latest 12 posts, set an Instagram session cookie as the plugin's token credential: the `sessionid` cookie of a logged-in instagram.com browser session (or the whole cookie string). It is only used for those further pages, through the feed Instagram's website uses, never for the profile or post pages, so the server's daily checks of a person followed stay logged out. Instagram may flag an account used this way, so a secondary account is safer.
 
 ## Notes
 
