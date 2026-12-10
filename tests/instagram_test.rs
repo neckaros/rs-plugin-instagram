@@ -141,6 +141,7 @@ fn a_listed_post_is_its_link_with_a_thumbnail() {
     assert_eq!(photo.url, "https://www.instagram.com/p/PHOTO1/");
     assert_eq!(photo.origin_url.as_deref(), Some("https://www.instagram.com/p/PHOTO1/"));
     assert_eq!(photo.status, RsRequestStatus::Unprocessed);
+    assert!(photo.permanent, "the post link stays valid");
     assert_eq!(photo.thumbnail_url.as_deref(), Some("https://cdn.test/photo1_640.jpg"));
     assert_eq!(photo.filename.as_deref(), Some("someone_PHOTO1.jpg"));
     assert_eq!(photo.mime.as_deref(), Some("image/jpeg"));
@@ -195,6 +196,7 @@ fn resolving_a_single_post_gives_its_file() {
     request.mime = Some("text/html".into());
     let resolved = resolve(request, "someone", &post).unwrap();
     assert_eq!(resolved.status, RsRequestStatus::FinalPublic);
+    assert!(!resolved.permanent, "file addresses expire");
     assert_eq!(resolved.url, "https://cdn.test/v_720.mp4");
     assert_eq!(resolved.mime.as_deref(), Some("video/mp4"));
     assert_eq!(resolved.filename.as_deref(), Some("someone_VIDEO1.mp4"));

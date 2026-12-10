@@ -500,6 +500,8 @@ pub fn listed_requests(username: &str, posts: &[Listed]) -> Vec<RsRequest> {
             RsRequest {
                 url: post_page_url(&post.code),
                 status: RsRequestStatus::Unprocessed,
+                // The post's link stays valid: it can be kept and resolved later.
+                permanent: true,
                 thumbnail_url: post.thumbnail.clone(),
                 filename: single.map(|v| file_name(username, &post.code, None, v)),
                 mime: single.map(mime),
@@ -560,6 +562,8 @@ pub fn resolve(mut request: RsRequest, username: &str, post: &Post) -> Option<Rs
     let item = post.items.get(index)?;
     request.url = item.url.clone();
     request.status = RsRequestStatus::FinalPublic;
+    // Instagram's file addresses are signed and expire.
+    request.permanent = false;
     request.mime = Some(mime(item.is_video));
     request.kind = Some(file_kind(item.is_video));
     request.filename = Some(file_name(username, &post.code, carousel.then_some(index), item.is_video));
