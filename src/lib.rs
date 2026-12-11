@@ -158,7 +158,8 @@ fn found(requests: Vec<RsRequest>, next_page_key: Option<String>) -> Json<Pagina
 
 /// A person's latest posts: one item per post, from the profile page alone. Each
 /// item's url is the post's link, resolved by `process` when it is added. With a
-/// session cookie, the next pages come from the feed API, full size already.
+/// session cookie, the next pages come from the feed API, full size already: the
+/// session is used for nothing else.
 #[plugin_fn]
 pub fn lookup(Json(lookup): Json<RsLookupWrapper>) -> FnResult<Json<PaginatedLookupSourceResult>> {
     let RsLookupQuery::Person(person) = lookup.query else {
@@ -180,7 +181,9 @@ pub fn lookup(Json(lookup): Json<RsLookupWrapper>) -> FnResult<Json<PaginatedLoo
         return Ok(found(post_requests(&username, &posts), next));
     }
 
-    let page = get(&profile_page_url(&username), Accept::Page, cookie.as_deref())?;
+    // The pages are read logged out, the session kept for paging: the server's daily
+    // checks of a person followed must not look like an account's bot.
+    let page = get(&profile_page_url(&username), Accept::Page, None)?;
     let Some(profile) = parse_profile_page(&page) else {
         return Ok(found(vec![], None));
     };
@@ -209,15 +212,11 @@ pub fn process(Json(input): Json<RsRequestPluginRequest>) -> FnResult<Json<RsReq
     let Some(code) = post_code(&input.request.url) else {
         return Err(error("Not an Instagram post", 404));
     };
-    let cookie = cookie_of(input.credential);
-    let page = get(&post_page_url(&code), Accept::Page, cookie.as_deref())?;
+    // Logged out, as the profile page (see `lookup`).
+    let page = get(&post_page_url(&code), Accept::Page, None)?;
     let Some(post) = parse_post_page(&page, &code) else {
         return Err(error(
-            if cookie.is_some() {
-                "The Instagram post page holds no post: it may be private or removed"
-            } else {
-                "The Instagram post page holds no post: it may be private or removed, or need a session cookie"
-            },
+            "The Instagram post page holds no post: it may be private or removed",
             404,
         ));
     };
