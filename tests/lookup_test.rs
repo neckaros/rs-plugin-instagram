@@ -92,7 +92,7 @@ fn lists_the_latest_posts_of_a_public_account() {
         assert_eq!(request.status, RsRequestStatus::Unprocessed);
         assert!(request.url.starts_with("https://www.instagram.com/p/"), "{}", request.url);
         assert_eq!(request.origin_url.as_deref(), Some(request.url.as_str()));
-        assert!(request.thumbnail_url.is_some());
+        assert!(request.thumbnail.is_some());
     }
 }
 

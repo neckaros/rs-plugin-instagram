@@ -502,7 +502,7 @@ pub fn listed_requests(username: &str, posts: &[Listed]) -> Vec<RsRequest> {
                 status: RsRequestStatus::Unprocessed,
                 // The post's link stays valid: it can be kept and resolved later.
                 permanent: true,
-                thumbnail_url: post.thumbnail.clone(),
+                thumbnail: thumbnail(post.thumbnail.as_deref()),
                 filename: single.map(|v| file_name(username, &post.code, None, v)),
                 mime: single.map(mime),
                 kind: Some(single.map(file_kind).unwrap_or(RsFileType::Album)),
@@ -510,6 +510,11 @@ pub fn listed_requests(username: &str, posts: &[Listed]) -> Vec<RsRequest> {
             }
         })
         .collect()
+}
+
+/// A picture's thumbnail: Instagram's files load without headers.
+fn thumbnail(url: Option<&str>) -> Option<Box<RsRequest>> {
+    url.map(|url| Box::new(RsRequest::from_url(url)))
 }
 
 /// The feed's items: one per photo or video, ready to download.
@@ -521,7 +526,7 @@ pub fn post_requests(username: &str, posts: &[Post]) -> Vec<RsRequest> {
             post.items.iter().enumerate().map(move |(index, item)| RsRequest {
                 url: item.url.clone(),
                 status: RsRequestStatus::FinalPublic,
-                thumbnail_url: item.thumbnail.clone(),
+                thumbnail: thumbnail(item.thumbnail.as_deref()),
                 filename: Some(file_name(username, &post.code, carousel.then_some(index), item.is_video)),
                 mime: Some(mime(item.is_video)),
                 kind: Some(file_kind(item.is_video)),
@@ -567,8 +572,8 @@ pub fn resolve(mut request: RsRequest, username: &str, post: &Post) -> Option<Rs
     request.mime = Some(mime(item.is_video));
     request.kind = Some(file_kind(item.is_video));
     request.filename = Some(file_name(username, &post.code, carousel.then_some(index), item.is_video));
-    if request.thumbnail_url.is_none() {
-        request.thumbnail_url = item.thumbnail.clone();
+    if request.thumbnail.is_none() {
+        request.thumbnail = thumbnail(item.thumbnail.as_deref());
     }
     // The post page has the exact time; the profile only the day.
     if post.created.is_some() {
