@@ -142,7 +142,7 @@ fn a_listed_post_is_its_link_with_a_thumbnail() {
     assert_eq!(photo.origin_url.as_deref(), Some("https://www.instagram.com/p/PHOTO1/"));
     assert_eq!(photo.status, RsRequestStatus::Unprocessed);
     assert!(photo.permanent, "the post link stays valid");
-    assert_eq!(photo.thumbnail_url.as_deref(), Some("https://cdn.test/photo1_640.jpg"));
+    assert_eq!(photo.thumbnail.as_ref().map(|t| t.url.as_str()), Some("https://cdn.test/photo1_640.jpg"));
     assert_eq!(photo.filename.as_deref(), Some("someone_PHOTO1.jpg"));
     assert_eq!(photo.mime.as_deref(), Some("image/jpeg"));
     assert_eq!(photo.kind, Some(RsFileType::Photo));
@@ -201,7 +201,7 @@ fn resolving_a_single_post_gives_its_file() {
     assert_eq!(resolved.mime.as_deref(), Some("video/mp4"));
     assert_eq!(resolved.filename.as_deref(), Some("someone_VIDEO1.mp4"));
     assert_eq!(resolved.created, Some(1_700_000_000_000), "the exact time");
-    assert_eq!(resolved.thumbnail_url.as_deref(), Some("https://cdn.test/video1_cover.jpg"));
+    assert_eq!(resolved.thumbnail.as_ref().map(|t| t.url.as_str()), Some("https://cdn.test/video1_cover.jpg"));
     assert_eq!(resolved.origin_url.as_deref(), Some("https://www.instagram.com/p/VIDEO1/"));
 }
 
