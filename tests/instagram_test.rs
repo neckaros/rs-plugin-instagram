@@ -3,9 +3,10 @@
 mod instagram;
 
 use instagram::{
-    cookie_header, day_from_accessibility, feed_url, listed_requests, max_id_after,
-    owner_of_post_page, page_key, parse_feed, parse_page_key, parse_post_page,
-    parse_profile_page, post_code, post_requests, resolve, username_from_socials, Kind,
+    cookie_header, day_from_accessibility, is_logged_out_page, listed_requests,
+    owner_of_post_page, page_tokens, parse_post_page, parse_posts_answer, parse_profile_page,
+    post_code, posts_query_body, resolve, script_urls, username_from_socials, Kind, PageTokens,
+    PostsQuery,
 };
 use rs_plugin_common_interfaces::{RsFileType, RsLink, RsLinkType, RsRequest, RsRequestStatus};
 
@@ -121,12 +122,11 @@ fn reads_the_day_of_an_accessibility_text() {
 #[test]
 fn lists_posts_from_a_profile_page() {
     let profile = parse_profile_page(&profile_page()).expect("a profile");
-    assert_eq!(profile.user_pk.as_deref(), Some("1234"));
     let kinds: Vec<Kind> = profile.posts.iter().map(|p| p.kind).collect();
     assert_eq!(kinds, [Kind::Photo, Kind::Video, Kind::Carousel]);
     assert_eq!(profile.posts[0].created, Some(1_796_601_600_000));
     assert_eq!(profile.posts[1].created, None);
-    assert_eq!(profile.posts[2].pk.as_deref(), Some("333"));
+    assert_eq!(profile.posts[2].code, "CAROUSEL1");
 
     assert!(parse_profile_page("<html>Log in</html>").is_none());
 }
@@ -240,48 +240,152 @@ fn resolving_a_carousel_asks_which_file() {
     assert!(resolve(unknown, "someone", &post).is_none());
 }
 
+/// A logged-in page (trimmed): its tokens and scripts.
+const LOGGED_IN_PAGE: &str = r#"<html><head>
+<link rel="preload" href="https://static.cdninstagram.com/rsrc.php/v4/yA/r/one&amp;two.js" as="script">
+<link rel="preload" href="https://static.cdninstagram.com/rsrc.php/v4/yB/r/two.js" as="script">
+<link rel="stylesheet" href="https://static.cdninstagram.com/rsrc.php/v4/yC/r/style.css">
+<link rel="preload" href="https://static.cdninstagram.com/rsrc.php/v4/yB/r/two.js" as="script">
+</head><body><script>{"csrf_token":"CSRF1","is_logged_out_user":false}
+["LSD",[],{"token":"LSD1"},323],["DTSGInitialData",[],{"token":"DTSG1"},258]</script></body></html>"#;
+
 #[test]
-fn reads_a_feed_page() {
-    let feed = r#"{"items":[
-      {"code":"PHOTO2","pk":"444","media_type":1,"taken_at":1600000000,"caption":{"text":"Hi"},
-       "image_versions2":{"candidates":[{"url":"https://cdn.test/p2_small.jpg","width":320},{"url":"https://cdn.test/p2.jpg","width":1080}]}},
-      {"code":"CAROUSEL2","pk":"555","media_type":8,"taken_at":1590000000,
-       "carousel_media":[
-         {"media_type":1,"image_versions2":{"candidates":[{"url":"https://cdn.test/a.jpg"}]}},
-         {"media_type":1,"image_versions2":{"candidates":[{"url":"https://cdn.test/b.jpg"}]}}]}
-    ],"more_available":true,"next_max_id":"555_1234"}"#;
-    let (posts, next) = parse_feed(feed).unwrap();
-    assert_eq!(next.as_deref(), Some("555_1234"));
-    assert_eq!(posts[0].items[0].url, "https://cdn.test/p2.jpg", "the widest picture");
-
-    let requests = post_requests("someone", &posts);
-    let names: Vec<_> = requests.iter().map(|r| r.filename.clone().unwrap()).collect();
+fn reads_a_logged_in_page() {
     assert_eq!(
-        names,
-        ["someone_PHOTO2.jpg", "someone_CAROUSEL2_1.jpg", "someone_CAROUSEL2_2.jpg"]
+        page_tokens(LOGGED_IN_PAGE),
+        Some(PageTokens {
+            csrf: "CSRF1".into(),
+            lsd: "LSD1".into(),
+            dtsg: "DTSG1".into()
+        })
     );
-    assert!(requests.iter().all(|r| r.status == RsRequestStatus::FinalPublic));
-    assert_eq!(requests[0].created, Some(1_600_000_000_000));
-    assert_eq!(requests[2].origin_url.as_deref(), Some("https://www.instagram.com/p/CAROUSEL2/"));
-
-    let (_, last) = parse_feed(r#"{"items":[],"more_available":false,"next_max_id":"x"}"#).unwrap();
-    assert_eq!(last, None);
-    assert!(parse_feed("not json").is_err());
+    assert_eq!(page_tokens("<html></html>"), None);
+    assert!(!is_logged_out_page(LOGGED_IN_PAGE));
+    assert!(is_logged_out_page(r#"{"is_logged_out_user":true}"#));
+    assert_eq!(
+        script_urls(LOGGED_IN_PAGE),
+        [
+            "https://static.cdninstagram.com/rsrc.php/v4/yA/r/one&two.js",
+            "https://static.cdninstagram.com/rsrc.php/v4/yB/r/two.js",
+        ]
+        .map(String::from),
+        "scripts only, once each, in order"
+    );
 }
 
 #[test]
-fn page_keys_and_cookies() {
-    assert_eq!(page_key("1234", &max_id_after("333", "1234")), "1234:333_1234");
+fn finds_the_posts_query_in_the_scripts() {
+    let first = r#"__d("Other",[],(function(a){a.exports="1"}),null);
+__d("PolarisProfilePostsTabContentQuery_connection.graphql",[],(function(a,b,c){var e=0;}),null);
+__d("PolarisProfilePostsTabContentQuery_connection$Parameters",["PolarisLinksInMediaEnabled.relayprovider","PolarisSEOIsCrawler.relayprovider","PolarisLinksInMediaEnabled.relayprovider","OtherModule"],(function(a){}),null);"#;
+    let second = r#"x();
+__d("PolarisProfilePostsTabContentQuery_connection_instagramRelayOperation",[],(function(a,b,c,d,e,f){e.exports="2965870004"}),null);
+__d("Next",[],(function(a){a.exports="9"}),null);"#;
+
+    let mut query = PostsQuery::default();
+    query.read_script(first);
+    assert_eq!(query.doc_id, None);
+    assert!(!query.is_complete());
+    query.read_script(second);
+    assert!(query.is_complete());
+    assert_eq!(query.doc_id.as_deref(), Some("2965870004"));
     assert_eq!(
-        parse_page_key("1234:333_1234"),
-        Some(("1234".into(), "333_1234".into()))
+        query.providers,
+        Some(vec!["PolarisLinksInMediaEnabled".into(), "PolarisSEOIsCrawler".into()]),
+        "the providers of the first list naming any, once each"
     );
-    assert_eq!(parse_page_key("1234"), None);
-    assert_eq!(parse_page_key(":x"), None);
+}
+
+#[test]
+fn asks_a_page_of_posts() {
+    let tokens = PageTokens {
+        csrf: "C".into(),
+        lsd: "L&1".into(),
+        dtsg: "D:2".into(),
+    };
+    let providers = vec!["PolarisLinksInMediaEnabled".into(), "PolarisSEOIsCrawler".into()];
+    let body = posts_query_body("29", &providers, &tokens, "some.one", Some("QVF=="));
+    let fields: Vec<(String, String)> = body
+        .split('&')
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap();
+            (k.to_string(), decode(v))
+        })
+        .collect();
+    let field = |name: &str| fields.iter().find(|(k, _)| k == name).unwrap().1.clone();
+    assert_eq!(field("doc_id"), "29");
+    assert_eq!(field("lsd"), "L&1");
+    assert_eq!(field("fb_dtsg"), "D:2");
+    assert_eq!(field("fb_api_req_friendly_name"), "PolarisProfilePostsTabContentQuery_connection");
+    let variables: serde_json::Value = serde_json::from_str(&field("variables")).unwrap();
+    assert_eq!(variables["username"], "some.one");
+    assert_eq!(variables["after"], "QVF==");
+    assert_eq!(variables["first"], 12);
+    assert_eq!(variables["__relay_internal__pv__PolarisLinksInMediaEnabledrelayprovider"], true);
+    assert_eq!(variables["__relay_internal__pv__PolarisSEOIsCrawlerrelayprovider"], false);
+
+    let first = posts_query_body("29", &providers, &tokens, "some.one", None);
+    let variables = first.split('&').find_map(|p| p.strip_prefix("variables=")).unwrap();
+    let variables: serde_json::Value = serde_json::from_str(&decode(variables)).unwrap();
+    assert!(variables["after"].is_null());
+}
+
+fn decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            out.push(u8::from_str_radix(&value[i + 1..i + 3], 16).unwrap());
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn reads_a_page_of_posts() {
+    let answer = r#"{"data":{"xdt_api__v1__feed__user_timeline_graphql_connection":{"edges":[
+      {"node":{"code":"PHOTO2","pk":"444","media_type":1,"taken_at":1600000000,"caption":{"text":"Hi"},
+       "display_uri":null,
+       "image_versions2":{"candidates":[{"url":"https://cdn.test/p2.jpg","width":1080},{"url":"https://cdn.test/p2_320x320.jpg","width":320}]}},"cursor":"x"},
+      {"node":{"code":"CAROUSEL2","pk":"555","media_type":8,"taken_at":1590000000,"caption":null,
+       "carousel_media":[{"media_type":1,"image_versions2":{"candidates":[{"url":"https://cdn.test/a.jpg"}]}}]},"cursor":"y"}
+    ],"page_info":{"end_cursor":"QVF==","has_next_page":true,"has_previous_page":false}}},"extensions":{"is_final":true}}"#;
+    let (posts, next) = parse_posts_answer(answer).unwrap();
+    assert_eq!(next.as_deref(), Some("QVF=="));
+    let codes: Vec<_> = posts.iter().map(|p| p.code.as_str()).collect();
+    assert_eq!(codes, ["PHOTO2", "CAROUSEL2"]);
+    assert_eq!(posts[0].created, Some(1_600_000_000_000));
+    assert_eq!(posts[0].thumbnail.as_deref(), Some("https://cdn.test/p2_320x320.jpg"));
+    assert_eq!(posts[1].kind, Kind::Carousel);
+
+    let requests = listed_requests("someone", &posts);
+    assert_eq!(requests[0].url, "https://www.instagram.com/p/PHOTO2/");
+    assert_eq!(requests[0].status, RsRequestStatus::Unprocessed);
+    assert_eq!(requests[1].kind, Some(RsFileType::Album));
+
+    let last = r#"{"data":{"xdt_api__v1__feed__user_timeline_graphql_connection":{"edges":[],"page_info":{"end_cursor":"Z","has_next_page":false}}}}"#;
+    assert_eq!(parse_posts_answer(last).unwrap().1, None);
     assert_eq!(
-        feed_url("1234", Some("333_1234")),
-        "https://www.instagram.com/api/v1/feed/user/1234/?count=12&max_id=333_1234"
+        parse_posts_answer(r#"{"errors":[{"message":"Rate limit exceeded","code":1675004}]}"#),
+        Err("Rate limit exceeded".to_string())
     );
+    assert_eq!(
+        parse_posts_answer(
+            r#"{"data":{"xdt_api__v1__feed__user_timeline_graphql_connection":null},"errors":[{"message":"missing_required_variable_value"}]}"#
+        ),
+        Err("missing_required_variable_value".to_string()),
+        "a null connection is the error, not an empty page"
+    );
+    assert!(parse_posts_answer("not json").is_err());
+}
+
+#[test]
+fn cookies() {
     assert_eq!(cookie_header(" abc "), Some("sessionid=abc".into()));
     assert_eq!(
         cookie_header("sessionid=abc; csrftoken=x"),
