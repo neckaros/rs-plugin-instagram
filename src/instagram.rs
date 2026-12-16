@@ -8,8 +8,11 @@
 //! - a post page (`/p/{code}/`) holds the whole post: every carousel item,
 //!   full-size pictures and video files. Adding an item resolves its link with it.
 //!
-//! With a session cookie, the user feed API (`/api/v1/feed/user/{pk}/`) pages
-//! further back, with full-size files directly.
+//! With a session cookie, everything is read logged in. Logged in, the profile page
+//! embeds no posts: they come from the GraphQL query Instagram's website runs for the
+//! posts grid (`PolarisProfilePostsTabContentQuery_connection`), which pages with a
+//! cursor. Its id and parameters are only written in the page's scripts, so they are
+//! read there (`posts_query_in_script`) and kept a day.
 
 use rs_plugin_common_interfaces::{
     RsFileType, RsLink, RsLinkType, RsRequest, RsRequestFiles, RsRequestStatus,
@@ -19,8 +22,13 @@ use serde_json::Value;
 /// Instagram's own web app id, sent by its website on every API call.
 pub const APP_ID: &str = "936619743392459";
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-/// Posts asked per feed page.
+/// Posts asked per page of the posts query.
 pub const PAGE_SIZE: u32 = 12;
+/// The GraphQL query of a profile's posts grid.
+pub const POSTS_QUERY: &str = "PolarisProfilePostsTabContentQuery_connection";
+/// The field of its answer holding the posts.
+pub const POSTS_FIELD: &str = "xdt_api__v1__feed__user_timeline_graphql_connection";
+pub const GRAPHQL_URL: &str = "https://www.instagram.com/graphql/query";
 
 pub fn profile_page_url(username: &str) -> String {
     format!("https://www.instagram.com/{}/", username)
@@ -44,18 +52,6 @@ pub fn post_code(url: &str) -> Option<String> {
     code.chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         .then(|| code.to_string())
-}
-
-pub fn feed_url(user_pk: &str, max_id: Option<&str>) -> String {
-    let mut url = format!(
-        "https://www.instagram.com/api/v1/feed/user/{}/?count={}",
-        user_pk, PAGE_SIZE
-    );
-    if let Some(max_id) = max_id {
-        url.push_str("&max_id=");
-        url.push_str(max_id);
-    }
-    url
 }
 
 /// The Instagram username of a person, from its links.
@@ -91,22 +87,6 @@ pub fn cookie_header(credential: &str) -> Option<String> {
     }
 }
 
-/// A feed page key: the user's pk and the feed's `max_id`.
-pub fn page_key(user_pk: &str, max_id: &str) -> String {
-    format!("{}:{}", user_pk, max_id)
-}
-
-pub fn parse_page_key(key: &str) -> Option<(String, String)> {
-    let (user_pk, max_id) = key.split_once(':')?;
-    (!user_pk.is_empty() && !max_id.is_empty())
-        .then(|| (user_pk.to_string(), max_id.to_string()))
-}
-
-/// The feed position after a post: Instagram media ids are `{post pk}_{user pk}`.
-pub fn max_id_after(post_pk: &str, user_pk: &str) -> String {
-    format!("{}_{}", post_pk, user_pk)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     Photo,
@@ -117,7 +97,6 @@ pub enum Kind {
 /// A post as listed on a profile page or in the feed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listed {
-    pub pk: Option<String>,
     pub code: String,
     pub kind: Kind,
     pub caption: Option<String>,
@@ -128,7 +107,6 @@ pub struct Listed {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Profile {
-    pub user_pk: Option<String>,
     pub posts: Vec<Listed>,
 }
 
@@ -274,8 +252,9 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 
 // region: profile page
 
-/// Reads a profile page: the user's pk and latest posts. `None` when the page
-/// holds no profile (unknown or private account, or a login wall).
+/// Reads a profile page logged out: the latest posts. `None` when the page holds
+/// no profile (unknown or private account, or a login wall). Logged in, the page
+/// holds no posts: see `parse_posts_answer`.
 pub fn parse_profile_page(html: &str) -> Option<Profile> {
     json_blocks(html).iter().find_map(|block| {
         let user = find_key(block, "xig_user_by_username")?;
@@ -283,38 +262,42 @@ pub fn parse_profile_page(html: &str) -> Option<Profile> {
             .get("polaris_ordered_timeline_connection")?
             .get("edges")?
             .as_array()?;
-        let posts = edges
-            .iter()
-            .filter_map(|edge| {
-                let node = edge.get("node")?;
-                Some(Listed {
-                    pk: str_of(node, "pk"),
-                    code: str_of(node, "code")?,
-                    kind: kind_of(node),
-                    caption: caption_of(node),
-                    created: node
-                        .get("taken_at")
-                        .and_then(Value::as_i64)
-                        .map(|s| s * 1000)
-                        .or_else(|| {
-                            node.get("accessibility_caption")
-                                .and_then(Value::as_str)
-                                .and_then(day_from_accessibility)
-                        }),
-                    thumbnail: str_of(node, "display_uri"),
-                })
-            })
-            .collect();
         Some(Profile {
-            user_pk: str_of(user, "pk"),
-            posts,
+            posts: listed_of_edges(edges),
         })
     })
 }
 
+/// The posts of a connection's edges, one per post. The profile page and the posts
+/// query give the same nodes, the query without `display_uri`.
+fn listed_of_edges(edges: &[Value]) -> Vec<Listed> {
+    edges
+        .iter()
+        .filter_map(|edge| {
+            let node = edge.get("node")?;
+            Some(Listed {
+                code: str_of(node, "code")?,
+                kind: kind_of(node),
+                caption: caption_of(node),
+                created: node
+                    .get("taken_at")
+                    .and_then(Value::as_i64)
+                    .map(|s| s * 1000)
+                    .or_else(|| {
+                        node.get("accessibility_caption")
+                            .and_then(Value::as_str)
+                            .and_then(day_from_accessibility)
+                    }),
+                thumbnail: str_of(node, "display_uri")
+                    .or_else(|| thumbnail_of(&pictures(node))),
+            })
+        })
+        .collect()
+}
+
 // endregion: profile page
 
-// region: post page and feed
+// region: post page
 
 /// Picture urls of a media, largest first (Instagram lists the original first).
 fn pictures(media: &Value) -> Vec<String> {
@@ -410,25 +393,180 @@ pub fn parse_post_page(html: &str, code: &str) -> Option<Post> {
     })
 }
 
-/// A feed page: its posts, full size, and the feed position of the next page.
-pub fn parse_feed(json: &str) -> Result<(Vec<Post>, Option<String>), serde_json::Error> {
-    let answer: Value = serde_json::from_str(json)?;
-    let posts = answer
-        .get("items")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|post| post_of(post, str_of(post, "code")?))
-                .collect()
-        })
-        .unwrap_or_default();
-    let more = answer.get("more_available").and_then(Value::as_bool) == Some(true);
-    let next_max_id = str_of(&answer, "next_max_id").filter(|_| more);
-    Ok((posts, next_max_id))
+// endregion: post page
+
+// region: posts query (logged in)
+
+/// What a logged-in page gives to run a query: the CSRF token (also sent as the
+/// `csrftoken` cookie), and the `lsd` and `fb_dtsg` tokens of the form.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageTokens {
+    pub csrf: String,
+    pub lsd: String,
+    pub dtsg: String,
 }
 
-// endregion: post page and feed
+/// The text between `prefix` and the next `"`.
+fn quoted_after(html: &str, prefix: &str) -> Option<String> {
+    let start = html.find(prefix)? + prefix.len();
+    let end = html[start..].find('"')?;
+    let value = &html[start..start + end];
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+pub fn page_tokens(html: &str) -> Option<PageTokens> {
+    Some(PageTokens {
+        csrf: quoted_after(html, "\"csrf_token\":\"")?,
+        lsd: quoted_after(html, "\"LSD\",[],{\"token\":\"")?,
+        dtsg: quoted_after(html, "\"DTSGInitialData\",[],{\"token\":\"")?,
+    })
+}
+
+/// A page Instagram served logged out: the session cookie wasn't accepted.
+pub fn is_logged_out_page(html: &str) -> bool {
+    html.contains("\"is_logged_out_user\":true")
+}
+
+/// The scripts a page loads, in order: the posts query's id and parameters are in one.
+pub fn script_urls(html: &str) -> Vec<String> {
+    const PREFIX: &str = "href=\"https://static.cdninstagram.com/rsrc.php/";
+    let mut urls: Vec<String> = vec![];
+    let mut rest = html;
+    while let Some(start) = rest.find(PREFIX) {
+        rest = &rest[start + "href=\"".len()..];
+        let Some(end) = rest.find('"') else { break };
+        let url = rest[..end].replace("&amp;", "&");
+        rest = &rest[end..];
+        if url.ends_with(".js") && !urls.contains(&url) {
+            urls.push(url);
+        }
+    }
+    urls
+}
+
+/// The posts query as Instagram's scripts define it: its id, and the names of the
+/// `relayprovider` flags its variables must carry.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostsQuery {
+    pub doc_id: Option<String>,
+    pub providers: Option<Vec<String>>,
+}
+
+impl PostsQuery {
+    pub fn is_complete(&self) -> bool {
+        self.doc_id.is_some() && self.providers.is_some()
+    }
+
+    /// Adds what a script defines of the query (`__d("…_instagramRelayOperation"`
+    /// exports its id, `__d("….graphql"` or `__d("…$Parameters"` lists its modules).
+    pub fn read_script(&mut self, js: &str) {
+        if self.doc_id.is_none() {
+            let module = format!("__d(\"{}_instagramRelayOperation\",[],(function(", POSTS_QUERY);
+            if let Some(start) = js.find(&module) {
+                let body = &js[start..];
+                // The module is one line: its exports are before the next line.
+                let body = &body[..body.find('\n').unwrap_or(body.len())];
+                self.doc_id = quoted_after(body, "exports=\"");
+            }
+        }
+        if self.providers.is_none() {
+            for suffix in [".graphql", "$Parameters"] {
+                let module = format!("__d(\"{}{}\",[", POSTS_QUERY, suffix);
+                let Some(start) = js.find(&module) else { continue };
+                let list = &js[start + module.len()..];
+                let Some(end) = list.find(']') else { continue };
+                let mut providers: Vec<String> = vec![];
+                for name in list[..end].split(',') {
+                    let name = name.trim().trim_matches('"');
+                    if let Some(name) = name.strip_suffix(".relayprovider") {
+                        if !providers.iter().any(|p| p == name) {
+                            providers.push(name.to_string());
+                        }
+                    }
+                }
+                // A module listing none (`.graphql` often lists nothing) isn't the list.
+                if !providers.is_empty() {
+                    self.providers = Some(providers);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn form_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
+            _ => out.push_str(&format!("%{:02X}", byte)),
+        }
+    }
+    out
+}
+
+/// The form of a posts query: a page of `username`'s posts, after `cursor`.
+pub fn posts_query_body(
+    doc_id: &str,
+    providers: &[String],
+    tokens: &PageTokens,
+    username: &str,
+    cursor: Option<&str>,
+) -> String {
+    let mut variables = serde_json::json!({
+        "after": cursor,
+        "before": null,
+        "data": { "count": PAGE_SIZE },
+        "first": PAGE_SIZE,
+        "last": null,
+        "username": username,
+    });
+    for name in providers {
+        // Instagram's own page sets every flag but the crawler one.
+        variables[format!("__relay_internal__pv__{}relayprovider", name)] =
+            Value::Bool(name != "PolarisSEOIsCrawler");
+    }
+    [
+        ("fb_dtsg", tokens.dtsg.as_str()),
+        ("lsd", tokens.lsd.as_str()),
+        ("fb_api_caller_class", "RelayModern"),
+        ("fb_api_req_friendly_name", POSTS_QUERY),
+        ("server_timestamps", "true"),
+        ("variables", &variables.to_string()),
+        ("doc_id", doc_id),
+    ]
+    .iter()
+    .map(|(k, v)| format!("{}={}", k, form_encode(v)))
+    .collect::<Vec<_>>()
+    .join("&")
+}
+
+/// A page of the posts query: one item per post, and the cursor of the next page.
+/// An error answer gives its message.
+pub fn parse_posts_answer(json: &str) -> Result<(Vec<Listed>, Option<String>), String> {
+    let answer: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let Some(connection) = answer.get("data").and_then(|d| d.get(POSTS_FIELD)) else {
+        let message = answer
+            .get("errors")
+            .and_then(|e| e.get(0))
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("no posts in the answer");
+        return Err(message.to_string());
+    };
+    let posts = connection
+        .get("edges")
+        .and_then(Value::as_array)
+        .map(|edges| listed_of_edges(edges))
+        .unwrap_or_default();
+    let info = connection.get("page_info");
+    let more = info.and_then(|i| i.get("has_next_page")).and_then(Value::as_bool) == Some(true);
+    let next = info.and_then(|i| str_of(i, "end_cursor")).filter(|_| more);
+    Ok((posts, next))
+}
+
+// endregion: posts query
 
 // region: requests
 
@@ -515,25 +653,6 @@ pub fn listed_requests(username: &str, posts: &[Listed]) -> Vec<RsRequest> {
 /// A picture's thumbnail: Instagram's files load without headers.
 fn thumbnail(url: Option<&str>) -> Option<Box<RsRequest>> {
     url.map(|url| Box::new(RsRequest::from_url(url)))
-}
-
-/// The feed's items: one per photo or video, ready to download.
-pub fn post_requests(username: &str, posts: &[Post]) -> Vec<RsRequest> {
-    posts
-        .iter()
-        .flat_map(|post| {
-            let carousel = post.items.len() > 1;
-            post.items.iter().enumerate().map(move |(index, item)| RsRequest {
-                url: item.url.clone(),
-                status: RsRequestStatus::FinalPublic,
-                thumbnail: thumbnail(item.thumbnail.as_deref()),
-                filename: Some(file_name(username, &post.code, carousel.then_some(index), item.is_video)),
-                mime: Some(mime(item.is_video)),
-                kind: Some(file_kind(item.is_video)),
-                ..post_request(&post.code, post.created, post.caption.as_deref())
-            })
-        })
-        .collect()
 }
 
 /// Resolves a post link to its file. A carousel without a `selected_file` asks
