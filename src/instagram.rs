@@ -546,7 +546,12 @@ pub fn posts_query_body(
 /// An error answer gives its message.
 pub fn parse_posts_answer(json: &str) -> Result<(Vec<Listed>, Option<String>), String> {
     let answer: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let Some(connection) = answer.get("data").and_then(|d| d.get(POSTS_FIELD)) else {
+    // An error may come with `data` whose field is null: that's no page either.
+    let Some(connection) = answer
+        .get("data")
+        .and_then(|d| d.get(POSTS_FIELD))
+        .filter(|c| c.is_object())
+    else {
         let message = answer
             .get("errors")
             .and_then(|e| e.get(0))

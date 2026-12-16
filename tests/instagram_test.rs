@@ -374,6 +374,13 @@ fn reads_a_page_of_posts() {
         parse_posts_answer(r#"{"errors":[{"message":"Rate limit exceeded","code":1675004}]}"#),
         Err("Rate limit exceeded".to_string())
     );
+    assert_eq!(
+        parse_posts_answer(
+            r#"{"data":{"xdt_api__v1__feed__user_timeline_graphql_connection":null},"errors":[{"message":"missing_required_variable_value"}]}"#
+        ),
+        Err("missing_required_variable_value".to_string()),
+        "a null connection is the error, not an empty page"
+    );
     assert!(parse_posts_answer("not json").is_err());
 }
 
